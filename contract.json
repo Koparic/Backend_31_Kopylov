@@ -13,5 +13,24 @@
     { "body": { "status": "ошибка" }, "field": "status" },
     { "body": { "species": 2 }, "field": "species" }
   ],
-  "filter": { "param": "status", "value": "в приюте", "other": "пристроено" }
+  "filter": { "param": "status", "value": "в приюте", "other": "пристроено" },
+  "text_field": "name",
+  "search": { "param": "q", "field": "name" },
+  "child": {
+    "resource": "requests",
+    "create": { "name": "Иванов", "phone": "+7 999 123-45-67", "comment": "Хочу забрать питомца" },
+    "parent_field": "animal_id"
+  },
+  "rule": {
+    "description": "На пристроенное животное заявку подать нельзя",
+    "parent": { "status": "пристроено" },
+    "setup": [],
+    "violate": {
+      "method": "POST",
+      "path": "/api/animals/{id}/requests",
+      "body": { "name": "Петров", "phone": "+7 999 000-00-00", "comment": "Заявка на пристроенного" }
+    },
+    "expect_status": 409
+  },
+  "stats_path": "/api/animals/stats"
 }

@@ -41,19 +41,42 @@
 ## ER-диаграмма
 
 <!-- С лабы 2. Блок mermaid GitHub рисует сам. -->
+## ER-диаграмма
 
 ```mermaid
 erDiagram
-    parents ||--o{ children : "имеет"
-    parents {
+    ANIMALS ||--o{ ADOPTION_REQUESTS : "получает заявки"
+    ANIMALS {
         int id PK
-        varchar title
+        string name "индекс для поиска"
+        string species
+        int age
+        string status
+        datetime adopted_at
     }
-    children {
+    ADOPTION_REQUESTS {
         int id PK
-        int parent_id FK
+        int animal_id FK
+        string name
+        string phone
+        string comment
+        datetime created_at
     }
 ```
+
+## Индекс под частый запрос
+
+Поиск по кличке (`GET /api/animals?q=барон`) — самый частый запрос, поэтому на
+`animals.name` создан индекс `ix_animals_name` (миграцией / при создании схемы).
+
+```
+sqlite> EXPLAIN QUERY PLAN SELECT * FROM animals WHERE name LIKE 'Ба%';
+QUERY PLAN
+|--SEARCH animals USING COVERING INDEX ix_animals_name (name>? AND name<?)
+```
+
+Без индекса план был бы `SCAN animals` — полный перебор всех строк.
+
 
 ## Интерфейс
 

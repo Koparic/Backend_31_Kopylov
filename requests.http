@@ -87,3 +87,45 @@ POST {{base}}/api/animals
 Content-Type: application/json
 
 { "title": "" }
+
+### Заявки животного: список
+GET {{base}}/api/animals/1/requests
+
+### Заявка: создать
+POST {{base}}/api/animals/1/requests
+Content-Type: application/json
+{
+    "name": "Иванов",
+    "phone": "+7 999 123-45-67",
+    "comment": "Хочу забрать котёнка"
+}
+
+### Заявка на пристроенное животное → должен быть 409
+PATCH {{base}}/api/animals/1
+Content-Type: application/json
+{ "status": "пристроено" }
+
+POST {{base}}/api/animals/1/requests
+Content-Type: application/json
+{
+    "name": "Петров",
+    "phone": "+7 999 000-00-00",
+    "comment": "Заявка на пристроенного"
+}
+
+### Статистика: пристроены по месяцам
+GET {{base}}/api/animals/stats
+
+### Поиск по кличке
+GET {{base}}/api/animals?q=барон
+
+### SQL-инъекция: должна сохраниться как обычный текст
+POST {{base}}/api/animals
+Content-Type: application/json
+{
+    "name": "'); DROP TABLE animals;--",
+    "species": "Собака",
+    "age": 1,
+    "status": "в приюте"
+}
+

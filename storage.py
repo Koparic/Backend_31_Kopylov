@@ -1,94 +1,231 @@
-from typing import Dict, List
-from models import AnimalOut, Status
 import time
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import func, select
+
+from db import Animal, AdoptionRequest, Base, SessionLocal, engine, IS_SQLITE
+from models import AnimalCreate, AnimalUpdate, RequestCreate, Status
+
+
+class NotFoundError(Exception):
+    pass
+
+
+class RuleViolationError(Exception):
+    pass
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+LOWER = func.lower_ci if IS_SQLITE else func.lower
+
+
+SEED_ANIMALS = [
+    {"name": "Барон", "species": "Собака", "age": 3, "status": Status.IN_SHELTER.value},
+    {"name": "Мурка", "species": "Кошка", "age": 1, "status": Status.IN_SHELTER.value},
+    {"name": "Рыжик", "species": "Хомяк", "age": 2, "status": Status.IN_SHELTER.value},
+    {"name": "Кеша", "species": "Попугай", "age": 5, "status": Status.IN_SHELTER.value},
+    {"name": "Бусинка", "species": "Кошка", "age": 4, "status": Status.IN_SHELTER.value},
+    {"name": "Шарик", "species": "Собака", "age": 7, "status": Status.IN_SHELTER.value},
+    {"name": "Тоша", "species": "Кролик", "age": 1, "status": Status.IN_SHELTER.value},
+    {"name": "Лаки", "species": "Собака", "age": 2, "status": Status.ADOPTED.value,
+     "adopted_at": datetime(2026, 11, 15)},
+    {"name": "Соня", "species": "Кошка", "age": 3, "status": Status.IN_SHELTER.value},
+    {"name": "Арчи", "species": "Собака", "age": 6, "status": Status.IN_SHELTER.value},
+]
+
 
 class LogEntry:
     def __init__(self, method: str, path: str, status: int, duration_ms: float):
-        self.timestamp = time.time()  # Время в формате Unix Timestamp
+        self.timestamp = time.time()
         self.method = method
         self.path = path
         self.status = status
         self.duration_ms = duration_ms
 
 
-class InMemoryStorage:
+def _animal_out(a: Animal) -> dict:
+    return {
+        "id": a.id,
+        "name": a.name,
+        "species": a.species,
+        "age": a.age,
+        "status": a.status,
+        "adopted_at": a.adopted_at,
+    }
+
+
+def _request_out(r: AdoptionRequest) -> dict:
+    return {
+        "id": r.id,
+        "animal_id": r.animal_id,
+        "name": r.name,
+        "phone": r.phone,
+        "comment": r.comment,
+        "created_at": r.created_at,
+    }
+
+
+class SqlStorage:
     def __init__(self):
-        self._items: Dict[int, AnimalOut] = {}
-        self._next_id: int = 1
-        self._logs: List[LogEntry] = []
+        self._logs: list[LogEntry] = []
 
-    def get_next_id(self) -> int:
-        current_id = self._next_id
-        self._next_id += 1
-        return current_id
 
-    def get(self, item_id: int) -> AnimalOut | None:
-        return self._items.get(item_id)
+    def init_db(self):
+        Base.metadata.create_all(engine)
+        self._seed_if_empty()
 
-    def save(self, item_id: int, item: AnimalOut):
-        self._items[item_id] = item
+    def _seed_if_empty(self):
+        """Сиды: заполняем базу тестовыми данными только один раз,
+        чтобы записи переживали перезапуск."""
+        with SessionLocal() as session:
+            if session.scalar(select(func.count(Animal.id))) == 0:
+                for payload in SEED_ANIMALS:
+                    session.add(Animal(**payload))
+                session.commit()
 
-    def delete(self, item_id: int):
-        if item_id in self._items:
-            del self._items[item_id]
 
-    def values(self):
-        return self._items.values()
+    def list_animals(self, *, limit: int = 10, offset: int = 0,
+                     status: Optional[Status] = None,
+                     species: Optional[str] = None,
+                     q: Optional[str] = None) -> list[dict]:
+        with SessionLocal() as session:
+            query = select(Animal)
+            if status is not None:
+                query = query.where(Animal.status == status.value)
+            if species:
+                query = query.where(LOWER(Animal.species) == species.lower())
+            if q:
+                if IS_SQLITE:
+                    query = query.where(LOWER(Animal.name).like(f"%{q.lower()}%"))
+                else:
+                    query = query.where(Animal.name.ilike(f"%{q}%"))
+            total = session.scalar(select(func.count()).select_from(query.subquery()))
+            rows = session.scalars(query.order_by(Animal.id).offset(offset).limit(limit)).all()
+            return total, [_animal_out(a) for a in rows]
+
+    def get_animal(self, animal_id: int) -> Optional[dict]:
+        with SessionLocal() as session:
+            animal = session.get(Animal, animal_id)
+            return _animal_out(animal) if animal else None
+
+    def create_animal(self, data: AnimalCreate) -> dict:
+        adopted_at = utcnow() if data.status == Status.ADOPTED else None
+        with SessionLocal() as session, session.begin():
+            animal = Animal(
+                name=data.name, species=data.species, age=data.age,
+                status=data.status.value, adopted_at=adopted_at,
+            )
+            session.add(animal)
+            session.flush()
+            return _animal_out(animal)
+
+    def update_animal(self, animal_id: int, data: AnimalCreate) -> dict:
+        with SessionLocal() as session, session.begin():
+            animal = session.get(Animal, animal_id)
+            if animal is None:
+                raise NotFoundError("Animal not found")
+            animal.name = data.name
+            animal.species = data.species
+            animal.age = data.age
+            self._apply_status(animal, data.status.value)
+            session.flush()
+            return _animal_out(animal)
+
+    def partial_update(self, animal_id: int, data: AnimalUpdate) -> dict:
+        updates = data.model_dump(exclude_unset=True)
+        with SessionLocal() as session, session.begin():
+            animal = session.get(Animal, animal_id)
+            if animal is None:
+                raise NotFoundError("Animal not found")
+            for field, value in updates.items():
+                if field == "status":
+                    self._apply_status(animal, Status(value).value)
+                else:
+                    setattr(animal, field, value)
+            session.flush()
+            return _animal_out(animal)
+
+    @staticmethod
+    def _apply_status(animal: Animal, new_status: str):
+        animal.status = new_status
+        if new_status == Status.ADOPTED.value and animal.adopted_at is None:
+            animal.adopted_at = utcnow()
+        elif new_status == Status.IN_SHELTER.value:
+            animal.adopted_at = None
+
+    def delete_animal(self, animal_id: int) -> None:
+        with SessionLocal() as session, session.begin():
+            animal = session.get(Animal, animal_id)
+            if animal is None:
+                raise NotFoundError("Animal not found")
+            session.delete(animal)
+
+
+    def list_requests(self, animal_id: int) -> list[dict]:
+        with SessionLocal() as session:
+            if session.get(Animal, animal_id) is None:
+                raise NotFoundError("Animal not found")
+            rows = session.scalars(
+                select(AdoptionRequest)
+                .where(AdoptionRequest.animal_id == animal_id)
+                .order_by(AdoptionRequest.id)
+            ).all()
+            return [_request_out(r) for r in rows]
+
+    def create_request(self, animal_id: int, data: RequestCreate) -> dict:
+        with SessionLocal() as session, session.begin():
+            animal = session.get(Animal, animal_id)
+            if animal is None:
+                raise NotFoundError("Animal not found")
+            if animal.status == Status.ADOPTED.value:
+                raise RuleViolationError(
+                    "Нельзя подать заявку на пристроенное животное"
+                )
+            req = AdoptionRequest(
+                animal_id=animal.id, name=data.name, phone=data.phone,
+                comment=data.comment, created_at=utcnow(),
+            )
+            session.add(req)
+            session.flush()
+            return _request_out(req)
+
+
+    def adopted_stats(self) -> dict:
+        if IS_SQLITE:
+            month = func.strftime("%Y-%m", Animal.adopted_at)
+        else:
+            month = func.to_char(Animal.adopted_at, "YYYY-MM")
+        with SessionLocal() as session:
+            rows = session.execute(
+                select(month.label("month"), func.count(Animal.id).label("count"))
+                .where(Animal.status == Status.ADOPTED.value,
+                       Animal.adopted_at.is_not(None))
+                .group_by(month)
+                .order_by(month)
+            ).all()
+        return {"items": [{"month": m, "count": c} for m, c in rows],
+                "total": len(rows)}
+
 
     def add_log(self, method: str, path: str, status: int, duration_ms: float):
-        entry = LogEntry(method, path, status, duration_ms)
-        self._logs.append(entry)
+        self._logs.append(LogEntry(method, path, status, duration_ms))
 
     def get_logs(self, limit: int = 100, offset: int = 0):
         total = len(self._logs)
         paginated = self._logs[-(offset + limit):-offset if offset else None][::-1]
-        return {
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "items": paginated
-        }
-
-_storage_instance: InMemoryStorage | None = None
-
-def _create_animal(storage: InMemoryStorage, name: str, species: str, age: int, status: Status):
-    animal_id = storage.get_next_id()
-    item = AnimalOut(
-        id=animal_id,
-        name=name,
-        species=species,
-        age=age,
-        status=status
-    )
-    storage.save(animal_id, item)
+        return {"total": total, "limit": limit, "offset": offset, "items": paginated}
 
 
-def get_storage() -> InMemoryStorage:
+_storage_instance: SqlStorage | None = None
+
+
+def get_storage() -> SqlStorage:
     global _storage_instance
     if _storage_instance is None:
-        _storage_instance = InMemoryStorage()
-
-        # --- НАЧАЛО ПРЕДЗАПОЛНЕНИЯ ---
-        # 1
-        _create_animal(_storage_instance, "Барон", "Собака", 3, Status.IN_SHELTER)
-        # 2
-        _create_animal(_storage_instance, "Мурка", "Кошка", 1, Status.IN_SHELTER)
-        # 3
-        _create_animal(_storage_instance, "Рыжик", "Хомяк", 2, Status.IN_SHELTER)
-        # # 4
-        _create_animal(_storage_instance, "Кеша", "Попугай", 5, Status.IN_SHELTER)
-        # # 5
-        _create_animal(_storage_instance, "Бусинка", "Кошка", 4, Status.IN_SHELTER)
-        # # 6
-        _create_animal(_storage_instance, "Шарик", "Собака", 7, Status.IN_SHELTER)
-        # # 7
-        _create_animal(_storage_instance, "Тоша", "Кролик", 1, Status.IN_SHELTER)
-        # # 8
-        _create_animal(_storage_instance, "Лаки", "Собака", 2, Status.ADOPTED)
-        # # 9
-        _create_animal(_storage_instance, "Соня", "Кошка", 3, Status.IN_SHELTER)
-        # # 10
-        _create_animal(_storage_instance, "Арчи", "Собака", 6, Status.IN_SHELTER)
-        # --- КОНЕЦ ПРЕДЗАПОЛНЕНИЯ ---
-
+        _storage_instance = SqlStorage()
+        _storage_instance.init_db()
     return _storage_instance

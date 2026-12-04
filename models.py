@@ -1,6 +1,8 @@
 from enum import Enum
-from pydantic import BaseModel, Field, validator, ValidationError
-from typing import Optional, Any, Tuple
+from datetime import datetime
+from pydantic import BaseModel, Field, validator
+from typing import Optional
+
 
 class Status(str, Enum):
     IN_SHELTER = "в приюте"
@@ -10,7 +12,7 @@ class Status(str, Enum):
 class AnimalBase(BaseModel):
     name: str = Field(..., min_length=1, description="Кличка животного")
     species: str = Field(..., min_length=1, description="Вид (собака, кошка, хомяк и т.д.)")
-    age: int = Field(..., ge=0, description="Возраст (полных лет или месяцев)")
+    age: int = Field(..., ge=0, description="Возраст")
     status: Status = Field(..., description="Текущий статус")
 
     @validator("name", "species")
@@ -21,12 +23,10 @@ class AnimalBase(BaseModel):
 
 
 class AnimalCreate(AnimalBase):
-    """Поля для создания ресурса"""
     pass
 
 
 class AnimalUpdate(BaseModel):
-    """Поля для частичного обновления (PATCH)"""
     name: Optional[str] = None
     species: Optional[str] = None
     age: Optional[int] = None
@@ -34,5 +34,37 @@ class AnimalUpdate(BaseModel):
 
 
 class AnimalOut(AnimalBase):
-    """То, что возвращается клиенту"""
     id: int
+    adopted_at: Optional[datetime] = None
+
+
+class RequestCreate(BaseModel):
+    """Тело заявки на пристройство"""
+    name: str = Field(..., min_length=1, description="Имя заявителя")
+    phone: str = Field(..., min_length=5, description="Контактный телефон")
+    comment: Optional[str] = Field(None, max_length=500, description="Комментарий")
+
+    @validator("name")
+    def not_empty(cls, v):
+        if not v.strip():
+            raise ValueError("field cannot be empty or whitespace")
+        return v
+
+
+class RequestOut(BaseModel):
+    id: int
+    animal_id: int
+    name: str
+    phone: str
+    comment: Optional[str] = None
+    created_at: datetime
+
+
+class StatsItemOut(BaseModel):
+    month: str
+    count: int
+
+
+class StatsOut(BaseModel):
+    total: int
+    items: list[StatsItemOut]
