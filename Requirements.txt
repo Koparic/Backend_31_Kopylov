@@ -1,3 +1,6 @@
 fastapi
 uvicorn[standard]
 SQLAlchemy>=2.0
+python-dotenv
+bcrypt
+PyJWT

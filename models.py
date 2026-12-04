@@ -36,6 +36,7 @@ class AnimalUpdate(BaseModel):
 class AnimalOut(AnimalBase):
     id: int
     adopted_at: Optional[datetime] = None
+    owner_id: Optional[int] = None
 
 
 class RequestCreate(BaseModel):
@@ -68,3 +69,35 @@ class StatsItemOut(BaseModel):
 class StatsOut(BaseModel):
     total: int
     items: list[StatsItemOut]
+
+class UserCreate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=50, description="Логин")
+    password: str = Field(..., min_length=8, description="Пароль")
+
+    @validator("username")
+    def not_empty(cls, v):
+        if not v.strip():
+            raise ValueError("field cannot be empty or whitespace")
+        return v
+
+    @validator("password")
+    def password_strength(cls, v):
+        if not v.strip():
+            raise ValueError("field cannot be empty or whitespace")
+        return v
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    is_admin: bool
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class LoginCreate(BaseModel):
+    username: str
+    password: str

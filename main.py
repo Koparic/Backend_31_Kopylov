@@ -1,16 +1,25 @@
 import time
-from fastapi import FastAPI, HTTPException, Request, status, Response
+
+from dotenv import load_dotenv
+load_dotenv()  # должен стоять ДО обращений к os.getenv в db.py и auth.py
+
+from fastapi import FastAPI, HTTPException, Request, status, Response, Depends
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 
-from models import AnimalCreate, AnimalUpdate, AnimalOut, RequestCreate, RequestOut, Status, StatsOut
+from models import (AnimalCreate, AnimalUpdate, AnimalOut,
+                    RequestCreate, RequestOut, Status, StatsOut,
+                    UserCreate, UserOut, TokenOut, LoginCreate)
+from auth import (get_current_user, hash_password, verify_password, make_token,
+                  register_failed_login, is_rate_limited, reset_failures)
+from db import SessionLocal, User
 from storage import get_storage, NotFoundError, RuleViolationError
 
 app = FastAPI(
-    title="Lab 2: Приют для животных",
-    description="CRUD + заявки, данные в реляционной БД",
-    version="2.0.0",
+    title="Lab 3: Приют для животных",
+    description="CRUD + заявки + пользователи и доступ",
+    version="3.0.0",
 )
 
 
@@ -51,6 +60,48 @@ async def log_requests(request: Request, call_next):
 storage = get_storage()
 
 
+# --- Auth ---
+
+AUTH_PATH = "/auth"
+
+
+@app.post(f"{AUTH_PATH}/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+async def register(payload: UserCreate):
+    with SessionLocal() as session:
+        exists = session.query(User).filter_by(username=payload.username).first()
+        if exists:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="Username already taken")
+        user = User(username=payload.username,
+                    password_hash=hash_password(payload.password))
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        return {"id": user.id, "username": user.username, "is_admin": user.is_admin}
+
+
+@app.post(f"{AUTH_PATH}/login", response_model=TokenOut)
+async def login(payload: LoginCreate):
+    if is_rate_limited(payload.username):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail="Too many failed attempts, try again later")
+    with SessionLocal() as session:
+        user = session.query(User).filter_by(username=payload.username).first()
+        if user is None or not verify_password(payload.password, user.password_hash):
+            register_failed_login(payload.username)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                                detail="Invalid credentials")
+    reset_failures(payload.username)
+    return {"access_token": make_token(user.id), "token_type": "bearer"}
+
+
+@app.get(f"{AUTH_PATH}/me", response_model=UserOut)
+async def me(user: dict = Depends(get_current_user)):
+    return user
+
+
+# --- Health ---
+
 @app.get("/health", status_code=200)
 async def health():
     return {"status": "ok"}
@@ -59,12 +110,14 @@ async def health():
 RESOURCE_PATH = "/api/animals"
 
 
+# --- Чтение публично: GET-эндпоинты без Depends ---
+
 @app.get(f"{RESOURCE_PATH}", response_model=list[AnimalOut])
-async def list_animals(limit: int = 30, offset: int = 0,
+async def list_animals(limit: int = 10, offset: int = 0,
                        animal_status: Status | None = None,
                        species: str | None = None,
                        q: str | None = None):
-    total, items = storage.list_animals(
+    _, items = storage.list_animals(
         limit=limit, offset=offset, status=animal_status, species=species, q=q
     )
     return items
@@ -83,36 +136,41 @@ async def get_animal(animal_id: int):
     return item
 
 
+# --- Изменение только с авторизацией ---
+
 @app.post(f"{RESOURCE_PATH}", response_model=AnimalOut, status_code=status.HTTP_201_CREATED)
-async def create_animal(payload: AnimalCreate):
-    return storage.create_animal(payload)
+async def create_animal(payload: AnimalCreate, user: dict = Depends(get_current_user)):
+    return storage.create_animal(payload, owner_id=user["id"])
 
 
 @app.put(f"{RESOURCE_PATH}/{{animal_id}}", response_model=AnimalOut)
-async def update_animal(animal_id: int, payload: AnimalCreate):
+async def update_animal(animal_id: int, payload: AnimalCreate,
+                        user: dict = Depends(get_current_user)):
     try:
-        return storage.update_animal(animal_id, payload)
+        return storage.update_animal(animal_id, payload, user=user)
     except NotFoundError:
         raise HTTPException(status_code=404, detail="Animal not found")
 
 
 @app.patch(f"{RESOURCE_PATH}/{{animal_id}}", response_model=AnimalOut)
-async def partial_update_animal(animal_id: int, payload: AnimalUpdate):
+async def partial_update_animal(animal_id: int, payload: AnimalUpdate,
+                                user: dict = Depends(get_current_user)):
     try:
-        return storage.partial_update(animal_id, payload)
+        return storage.partial_update(animal_id, payload, user=user)
     except NotFoundError:
         raise HTTPException(status_code=404, detail="Animal not found")
 
 
 @app.delete(f"{RESOURCE_PATH}/{{animal_id}}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_animal(animal_id: int):
+async def delete_animal(animal_id: int, user: dict = Depends(get_current_user)):
     try:
-        storage.delete_animal(animal_id)
+        storage.delete_animal(animal_id, user=user)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except NotFoundError:
         raise HTTPException(status_code=404, detail="Animal not found")
 
 
+# --- Заявки: вложенный маршрут (чтение и создание публичные, как в лабе 2) ---
 
 @app.get(f"{RESOURCE_PATH}/{{animal_id}}/requests", response_model=list[RequestOut])
 async def list_requests(animal_id: int):
@@ -127,7 +185,7 @@ async def list_requests(animal_id: int):
     response_model=RequestOut,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_request(animal_id: int, payload: RequestCreate):
+async def create_request(animal_id: int, payload: RequestCreate, user: dict = Depends(get_current_user)):
     try:
         return storage.create_request(animal_id, payload)
     except NotFoundError:
@@ -135,6 +193,8 @@ async def create_request(animal_id: int, payload: RequestCreate):
     except RuleViolationError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
+
+# --- Логи ---
 
 @app.get("/logs", response_model=dict)
 async def get_logs(limit: int = 50, offset: int = 0):

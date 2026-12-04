@@ -129,3 +129,43 @@ Content-Type: application/json
     "status": "в приюте"
 }
 
+### Регистрация
+POST {{base}}/auth/register
+Content-Type: application/json
+{ "username": "ivan", "password": "super-secure-pass" }
+
+### Повтор — должен быть 409
+POST {{base}}/auth/register
+Content-Type: application/json
+{ "username": "ivan", "password": "super-secure-pass" }
+
+### Вход (JWT)
+POST {{base}}/auth/login
+Content-Type: application/json
+{ "username": "ivan", "password": "super-secure-pass" }
+
+### Кто я
+GET {{base}}/auth/me
+Authorization: Bearer {{access_token}}
+
+### Создать животное от своего имени
+POST {{base}}/api/animals
+Authorization: Basic ivan:super-secure-pass
+Content-Type: application/json
+{ "name": "Бобик", "species": "Собака", "age": 2, "status": "в приюте" }
+
+### Без авторизации — 401
+POST {{base}}/api/animals
+Content-Type: application/json
+{ "name": "Бобик", "species": "Собака", "age": 2, "status": "в приюте" }
+
+### Чужая запись (второй пользователь) — 403
+PATCH {{base}}/api/animals/1
+Authorization: Basic petr:another-pass-123
+Content-Type: application/json
+{ "status": "пристроено" }
+
+### Просроченный/подделанный токен — 401
+GET {{base}}/auth/me
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.FAKE_SIGNATURE
+
